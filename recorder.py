@@ -161,17 +161,37 @@ class Recorder:
             return ""
         return parse_gvariant_string(out) if code == 0 else ""
 
+    def folder(self) -> Optional[str]:
+        """The folder Audio Recorder saves into, if it exists."""
+        folder = self._gsetting("org.gnome.audio-recorder", "folder-name")
+        return folder if folder and os.path.isdir(folder) else None
+
+    def recent_recordings(self, limit: int = 5, skip_newest: bool = False) -> List[str]:
+        """Audio files in the save folder, newest first.
+
+        skip_newest drops the file currently being written while a recording is in progress.
+        """
+        folder = self.folder()
+        if folder is None:
+            return []
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return []
+        files = [
+            os.path.join(folder, name)
+            for name in names
+            if name.lower().endswith(AUDIO_EXTENSIONS) and os.path.isfile(os.path.join(folder, name))
+        ]
+        files.sort(key=os.path.getmtime, reverse=True)
+        if skip_newest:
+            files = files[1:]
+        return files[:limit]
+
     def last_recording(self) -> Optional[str]:
         """The file Audio Recorder last wrote, or the newest audio file in its folder."""
         last = self._gsetting("org.gnome.audio-recorder.track", "last-file-name")
         if last and os.path.isfile(last):
             return last
-        folder = self._gsetting("org.gnome.audio-recorder", "folder-name")
-        if not folder or not os.path.isdir(folder):
-            return None
-        candidates = [
-            os.path.join(folder, name)
-            for name in os.listdir(folder)
-            if name.lower().endswith(AUDIO_EXTENSIONS) and os.path.isfile(os.path.join(folder, name))
-        ]
-        return max(candidates, key=os.path.getmtime, default=None)
+        recent = self.recent_recordings(1)
+        return recent[0] if recent else None

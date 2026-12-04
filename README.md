@@ -5,7 +5,8 @@ A Ulauncher extension that starts/stops [Audio Recorder](https://launchpad.net/a
 Type `rec` in Ulauncher:
 
 - **開始錄音 / 停止錄音** — toggles recording (launches Audio Recorder in the background if it isn't running) and shows a desktop notification.
-- **打開剛錄的檔案** — opens the most recent recording with the default player.
+- **錄音檔** — jumps to `rec file`: the 5 most recent recordings (newest first); Enter opens one with the default player. Type more to filter, e.g. `rec file 12-04`.
+- **打開儲存資料夾** — opens Audio Recorder's save folder.
 
 Recording sources (microphone, speaker/headset monitor) are whatever is configured in Audio Recorder itself.
 

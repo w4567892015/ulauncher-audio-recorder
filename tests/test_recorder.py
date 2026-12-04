@@ -202,5 +202,40 @@ class LastRecordingTest(unittest.TestCase):
         self.assertIsNone(r.last_recording())
 
 
+class RecentRecordingsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.r = recorder.Recorder(runner=FakeRunner({FOLDER: (0, f"'{self.dir}'\n")}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def touch(self, name, mtime):
+        path = os.path.join(self.dir, name)
+        with open(path, "wb") as f:
+            f.write(b"x")
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_folder(self):
+        self.assertEqual(self.r.folder(), self.dir)
+
+    def test_newest_first_limited(self):
+        paths = [self.touch(f"{i}.m4a", 100 + i) for i in range(7)]
+        self.touch("notes.txt", 999)
+        os.mkdir(os.path.join(self.dir, "sub.m4a"))
+        self.assertEqual(self.r.recent_recordings(5), list(reversed(paths))[:5])
+
+    def test_skip_newest_while_recording(self):
+        paths = [self.touch(f"{i}.m4a", 100 + i) for i in range(3)]
+        self.assertEqual(self.r.recent_recordings(5, skip_newest=True), [paths[1], paths[0]])
+
+    def test_missing_folder(self):
+        r = recorder.Recorder(runner=FakeRunner({FOLDER: (0, "'/nonexistent/xyz'")}))
+        self.assertEqual(r.recent_recordings(5), [])
+        self.assertIsNone(r.folder())
+
+
 if __name__ == "__main__":
     unittest.main()
