@@ -100,7 +100,7 @@ class AudioRecorderExtension(Extension):
             files_description = "還沒有錄音檔"
         items.append(
             ExtensionResultItem(
-                icon="images/open.png",
+                icon="images/files.png",
                 name="錄音檔",
                 description=files_description,
                 on_enter=SetUserQueryAction(f"{self._keyword()} {self.FILES_COMMAND} "),
