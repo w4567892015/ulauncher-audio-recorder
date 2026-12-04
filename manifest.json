@@ -1,0 +1,18 @@
+{
+    "required_api_version": "2",
+    "name": "Audio Recorder",
+    "description": "Start/stop Audio Recorder and open the last recording from Ulauncher",
+    "developer_name": "Richy",
+    "icon": "images/icon.png",
+    "options": {
+        "query_debounce": 0.1
+    },
+    "preferences": [
+        {
+            "id": "audio_recorder_kw",
+            "type": "keyword",
+            "name": "Audio Recorder",
+            "default_value": "rec"
+        }
+    ]
+}
