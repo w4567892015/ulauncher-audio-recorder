@@ -54,7 +54,7 @@ class AudioRecorderExtension(Extension):
         super().__init__()
         self.subscribe(KeywordQueryEvent, KeywordQueryEventListener())
         self.subscribe(ItemEnterEvent, ItemEnterEventListener())
-        self.recorder = recorder.Recorder()
+        self.recorder = recorder.Recorder(device_sync=recorder.sync_devices)
 
     RECENT_LIMIT = 5
     FILES_COMMAND = "file"

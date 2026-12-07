@@ -58,7 +58,7 @@ The extension only presses start/stop: **what gets recorded is configured in Aud
 
 Things to watch out for:
 
-- **Re-tick Bluetooth devices after reconnecting.** Audio Recorder stores devices by index, and a Bluetooth headset gets a new index each time it reconnects; the old selection then records silence.
+- **Bluetooth headsets are re-selected automatically.** Audio Recorder stores devices by PipeWire node id and only resolves them at startup, and a Bluetooth headset gets a new id each time it reconnects. When you start recording from this extension, it drops ids that no longer exist, adds every connected Bluetooth output, and restarts Audio Recorder (only if it is idle and the list changed) so the headset is actually recorded. This needs `pw-dump` (part of PipeWire) and only applies to *User defined audio source*.
 - **Use the laptop microphone, not the headset's.** Using a Bluetooth headset's microphone switches it to the low-quality call profile (HFP), which renames the device and breaks the selection.
 - Let the people in the meeting know you are recording.
 

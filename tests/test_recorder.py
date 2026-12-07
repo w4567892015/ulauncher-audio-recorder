@@ -1,3 +1,4 @@
+import collections
 import os
 import tempfile
 import unittest
@@ -235,6 +236,135 @@ class RecentRecordingsTest(unittest.TestCase):
         r = recorder.Recorder(runner=FakeRunner({FOLDER: (0, "'/nonexistent/xyz'")}))
         self.assertEqual(r.recent_recordings(5), [])
         self.assertIsNone(r.folder())
+
+
+DEVICE_TYPE = ("gsettings", "get", "org.gnome.audio-recorder", "audio-device-type")
+DEVICES = ("gsettings", "get", "org.gnome.audio-recorder.players", "device-type-64")
+PW_DUMP = ("pw-dump",)
+QUIT = ("audio-recorder", "-c", "quit")
+
+
+def set_devices(ids):
+    return ("gsettings", "set", "org.gnome.audio-recorder.players", "device-type-64", repr(list(ids)))
+
+
+def node(id_, media_class, name):
+    return {"id": id_, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": media_class, "node.name": name}}}
+
+
+def pw_dump(*nodes):
+    import json
+
+    return (0, json.dumps(list(nodes) + [{"id": 0, "type": "PipeWire:Interface:Core", "info": {}}]))
+
+
+SPEAKER = node(59, "Audio/Sink", "alsa_output.pci-0000_00_1f.3.HiFi__hw_sofsoundwire_2__sink")
+MIC = node(60, "Audio/Source", "alsa_input.pci-0000_00_1f.3.HiFi__hw_sofsoundwire_4__source")
+HEADSET = node(91, "Audio/Sink", "bluez_output.00_14_BE_89_59_30.a2dp-sink")
+STREAM = node(77, "Stream/Output/Audio", "Microsoft Edge")
+
+
+class SyncDevicesTest(unittest.TestCase):
+    def sync(self, devices, dump, device_type=(0, "64\n")):
+        responses = collections.defaultdict(lambda: (0, ""), {DEVICE_TYPE: device_type, DEVICES: devices, PW_DUMP: dump})
+        self.runner = FakeRunner(responses)
+        return recorder.sync_devices(self.runner)
+
+    def sets(self):
+        return [c for c in self.runner.calls if c[:2] == ("gsettings", "set")]
+
+    def test_replaces_stale_headset_id_with_current_one(self):
+        changed = self.sync((0, "['59', '60', '42']\n"), pw_dump(SPEAKER, MIC, HEADSET, STREAM))
+        self.assertTrue(changed)
+        self.assertEqual(self.sets(), [set_devices(["59", "60", "91"])])
+
+    def test_adds_headset_that_was_never_ticked(self):
+        self.assertTrue(self.sync((0, "['59', '60']"), pw_dump(SPEAKER, MIC, HEADSET)))
+        self.assertEqual(self.sets(), [set_devices(["59", "60", "91"])])
+
+    def test_no_write_when_already_current(self):
+        self.assertFalse(self.sync((0, "['59', '60', '91']"), pw_dump(SPEAKER, MIC, HEADSET)))
+        self.assertEqual(self.sets(), [])
+
+    def test_drops_id_reused_by_a_non_device_node(self):
+        self.assertTrue(self.sync((0, "['59', '77']"), pw_dump(SPEAKER, STREAM)))
+        self.assertEqual(self.sets(), [set_devices(["59"])])
+
+    def test_empty_list_syntax(self):
+        self.assertTrue(self.sync((0, "@as []"), pw_dump(HEADSET)))
+        self.assertEqual(self.sets(), [set_devices(["91"])])
+
+    def test_leaves_settings_alone_unless_user_defined_source(self):
+        self.assertFalse(self.sync((0, "['59']"), pw_dump(SPEAKER, HEADSET), device_type=(0, "2")))
+        self.assertEqual(self.sets(), [])
+
+    def test_pw_dump_failure_changes_nothing(self):
+        self.assertFalse(self.sync((0, "['59', '42']"), FileNotFoundError("pw-dump")))
+        self.assertEqual(self.sets(), [])
+
+    def test_pw_dump_garbage_changes_nothing(self):
+        self.assertFalse(self.sync((0, "['59', '42']"), (0, "oops")))
+        self.assertEqual(self.sets(), [])
+
+    def test_warnings_before_json_are_ignored(self):
+        code, body = pw_dump(SPEAKER, HEADSET)
+        self.assertTrue(self.sync((0, "['59']"), (code, "W warning [x]\n" + body)))
+        self.assertEqual(self.sets(), [set_devices(["59", "91"])])
+
+
+class StartWithDeviceSyncTest(unittest.TestCase):
+    def make(self, responses, changed):
+        runner = FakeRunner(responses)
+        self.launched = []
+        self.synced = []
+
+        def sync():
+            self.synced.append(1)
+            return changed
+
+        r = recorder.Recorder(
+            runner=runner, sleep=lambda s: None, launcher=lambda: self.launched.append(1), device_sync=sync
+        )
+        return r, runner
+
+    def test_restarts_idle_app_when_devices_changed(self):
+        r, runner = self.make(
+            {
+                QUIT: (0, ""),
+                HIDE: (0, ""),
+                START: (0, ""),
+                STATUS: sequence((0, "off"), (0, "not running"), (0, "off"), (0, "on")),
+            },
+            changed=True,
+        )
+        self.assertIsNone(r.start())
+        self.assertEqual(self.synced, [1])
+        self.assertEqual(self.launched, [1])
+        self.assertLess(runner.calls.index(QUIT), runner.calls.index(START))
+
+    def test_no_restart_when_devices_unchanged(self):
+        r, runner = self.make({START: (0, ""), STATUS: sequence((0, "off"), (0, "on"))}, changed=False)
+        self.assertIsNone(r.start())
+        self.assertNotIn(QUIT, runner.calls)
+        self.assertEqual(self.launched, [])
+
+    def test_not_running_app_is_just_launched(self):
+        r, runner = self.make(
+            {HIDE: (0, ""), START: (0, ""), STATUS: sequence((0, "not running"), (0, "off"), (0, "on"))},
+            changed=True,
+        )
+        self.assertIsNone(r.start())
+        self.assertNotIn(QUIT, runner.calls)
+        self.assertEqual(self.launched, [1])
+
+    def test_sync_error_does_not_block_recording(self):
+        runner = FakeRunner({START: (0, ""), STATUS: sequence((0, "off"), (0, "on"))})
+
+        def boom():
+            raise RuntimeError("x")
+
+        r = recorder.Recorder(runner=runner, sleep=lambda s: None, launcher=lambda: None, device_sync=boom)
+        self.assertIsNone(r.start())
 
 
 if __name__ == "__main__":

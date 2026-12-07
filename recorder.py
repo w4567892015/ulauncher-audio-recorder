@@ -1,11 +1,12 @@
 """Thin wrapper around the `audio-recorder` command line (Audio Recorder by Osmo Antero)."""
 
 import ast
+import json
 import os
 import subprocess
 import tempfile
 import time
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 RECORDING = "on"
 IDLE = "off"
@@ -69,6 +70,90 @@ def parse_gvariant_string(raw: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+# --- device sync ---------------------------------------------------------
+#
+# With "User defined audio source", Audio Recorder stores the ticked devices as
+# PipeWire node ids in org.gnome.audio-recorder.players device-type-64, and only
+# resolves them when it starts. A Bluetooth headset gets a new node id every time it
+# reconnects, so the stored id goes stale and the headset is silently not recorded.
+
+SCHEMA = "org.gnome.audio-recorder"
+PLAYERS_SCHEMA = "org.gnome.audio-recorder.players"
+USER_DEFINED_KEY = "device-type-64"
+USER_DEFINED_TYPE = 64
+DEVICE_CLASSES = ("Audio/Sink", "Audio/Source")
+BLUETOOTH_OUTPUT_PREFIX = "bluez_output."
+
+
+def parse_gvariant_string_list(raw: str) -> Optional[List[str]]:
+    """`['56', '91']` or `@as []` → list of strings; None if it isn't one."""
+    raw = raw.strip()
+    if raw.startswith("@as "):
+        raw = raw[4:]
+    try:
+        value = ast.literal_eval(raw)
+    except (ValueError, SyntaxError):
+        return None
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return value
+    return None
+
+
+def parse_audio_devices(raw: str) -> Dict[int, Tuple[str, str]]:
+    """pw-dump output → {node id: (media.class, node.name)} for audio sinks and sources."""
+    start = 0 if raw.startswith("[") else raw.find("\n[") + 1
+    if start == 0 and not raw.startswith("["):  # no JSON array in the output
+        return {}
+    try:
+        objects = json.loads(raw[start:])
+    except ValueError:
+        return {}
+    devices = {}
+    for obj in objects if isinstance(objects, list) else []:
+        if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Node":
+            continue
+        props = (obj.get("info") or {}).get("props") or {}
+        media_class = props.get("media.class")
+        if media_class in DEVICE_CLASSES and isinstance(obj.get("id"), int):
+            devices[obj["id"]] = (media_class, str(props.get("node.name", "")))
+    return devices
+
+
+def sync_devices(runner: Runner = run_command) -> bool:
+    """Bring Audio Recorder's user-defined device list up to date.
+
+    Drops ids that no longer name an audio device and adds every Bluetooth output
+    that is connected now. Returns True if the setting was rewritten. Does nothing
+    unless "User defined audio source" is selected, or if PipeWire can't be read.
+    """
+    def call(args: List[str]) -> Tuple[int, str]:
+        try:
+            return runner(args)
+        except (OSError, subprocess.SubprocessError):
+            return 1, ""
+
+    code, out = call(["gsettings", "get", SCHEMA, "audio-device-type"])
+    if code != 0 or out.strip().split()[-1:] != [str(USER_DEFINED_TYPE)]:
+        return False
+    code, out = call(["gsettings", "get", PLAYERS_SCHEMA, USER_DEFINED_KEY])
+    current = parse_gvariant_string_list(out) if code == 0 else None
+    if current is None:
+        return False
+    code, out = call(["pw-dump"])
+    devices = parse_audio_devices(out) if code == 0 else {}
+    if not devices:
+        return False
+
+    wanted = [i for i in current if i.isdigit() and int(i) in devices]
+    for node_id, (media_class, name) in sorted(devices.items()):
+        if media_class == "Audio/Sink" and name.startswith(BLUETOOTH_OUTPUT_PREFIX) and str(node_id) not in wanted:
+            wanted.append(str(node_id))
+    if wanted == current:
+        return False
+    code, _ = call(["gsettings", "set", PLAYERS_SCHEMA, USER_DEFINED_KEY, repr(wanted)])
+    return code == 0
+
+
 def error_message(command: str, detail: str) -> str:
     detail = " ".join(detail.split())
     return f"{command} failed: {detail}" if detail else f"{command} failed"
@@ -82,7 +167,9 @@ class Recorder:
         launcher: Callable[[], None] = launch_app,
         attempts: int = 20,
         interval: float = 0.25,
+        device_sync: Optional[Callable[[], bool]] = None,
     ):
+        self._sync = device_sync
         self._run = runner
         self._sleep = sleep
         self._launch = launcher
@@ -121,7 +208,13 @@ class Recorder:
 
     def start(self) -> Optional[str]:
         """Start recording; return None on success, else an error message."""
-        if self.status() == NOT_RUNNING:
+        state = self.status()
+        if self._devices_changed() and state == IDLE:
+            # Audio Recorder only resolves its device ids at startup: restart it.
+            self._command("quit")
+            if self._wait_for(lambda s: s == NOT_RUNNING):
+                state = NOT_RUNNING
+        if state == NOT_RUNNING:
             try:
                 self._launch()
             except OSError as e:
@@ -136,6 +229,14 @@ class Recorder:
         if not self._wait_for(lambda s: s == RECORDING):
             return "Recording did not start"
         return None
+
+    def _devices_changed(self) -> bool:
+        if self._sync is None:
+            return False
+        try:
+            return bool(self._sync())
+        except Exception:  # never let a device refresh block recording
+            return False
 
     def stop(self) -> Optional[str]:
         """Stop recording; return None on success, else an error message."""
